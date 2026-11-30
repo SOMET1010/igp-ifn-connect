@@ -1,0 +1,66 @@
+# IGP IFN Connect quality gate — Azure DevOps est le seul moteur CI (règle ANSUT).
+# Modèle : mission-maestro/azure-pipelines.yml (pipeline maestro-quality, n° 44).
+# Étapes limitées aux scripts réellement présents : typecheck, lint, tests vitest, build.
+trigger:
+  branches:
+    include:
+      - main
+pr:
+  branches:
+    include:
+      - main
+
+name: igp-ifn-connect-quality-$(Date:yyyyMMdd)$(Rev:.r)
+
+pool:
+  vmImage: ubuntu-22.04
+
+variables:
+  CI: 'true'
+
+jobs:
+  - job: quality
+    displayName: 'TypeScript, lint, tests, build'
+    timeoutInMinutes: 20
+    steps:
+      - checkout: self
+        clean: true
+
+      - task: NodeTool@0
+        displayName: 'Node.js 22'
+        inputs:
+          versionSpec: '22.x'
+
+      - bash: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if npm install --global --no-audit --no-fund bun@1.4.4; then
+              bun --version
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "##vso[task.logissue type=error]Bun install failed after three attempts"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+        displayName: 'Install pinned Bun with bounded retries'
+
+      - bash: bun install --frozen-lockfile
+        displayName: 'Install locked dependencies'
+
+      - bash: bunx tsc --noEmit -p tsconfig.app.json
+        displayName: 'TypeScript'
+
+      # Les étapes suivantes tournent même si une précédente échoue, pour voir tous les KO d'un coup.
+      - bash: bun run lint
+        displayName: 'ESLint'
+        condition: succeededOrFailed()
+
+      - bash: bunx vitest run
+        displayName: 'Unit tests (vitest)'
+        condition: succeededOrFailed()
+
+      - bash: bun run build
+        displayName: 'Production build'
+        condition: succeededOrFailed()
